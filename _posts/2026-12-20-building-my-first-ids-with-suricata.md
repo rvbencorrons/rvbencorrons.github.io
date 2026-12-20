@@ -61,7 +61,7 @@ On the Suricata side I got a bunch of these:
 SURICATA ICMPv4 unknown code
 SURICATA TCP wscale over maximum
 ```
-
+![Nmap scan from Kali (bottom) and Suricata alerts on ids01 (top)](/assets/img/nmap-vs-suricata.png)
 None of them says "Nmap" anywhere. They're low priority anomalies, but they all came from the same IP in short bursts, about five times in a row. That's Nmap's OS detection retrying with weird packets (ICMP with code 9, TCP options over the limit). You only see it if you look at the pattern and not at each alert alone.
 
 What really surprised me was what *didn't* show up. The port scan itself, a thousand SYN packets, triggered nothing. ET Open doesn't alert on a plain SYN scan by default, probably because it would be way too noisy in a real network. So there was my first detection gap.
@@ -85,7 +85,7 @@ Ran `nmap -sS` again and:
 ```
 [1:1000001:1] LAB - Posible escaneo de puertos TCP SYN [**] [Classification: Attempted Information Leak] [Priority: 2] {TCP} 192.168.50.129:42430 -> 192.168.50.128:23
 ```
-
+![My custom Suricata rule catching the SYN scan](/assets/img/custom-rule-alert.png)
 One alert, right source, right target. Honestly, that felt great.
 
 ## What I'm taking from this
@@ -94,6 +94,5 @@ The logs tell you what's wrong almost every time, you just have to read them bef
 
 Next step is sending all of this to Wazuh, so I can stop staring at a terminal and start correlating things properly.
 
-## Next up
 
 Sending these alerts to **Wazuh SIEM** to get dashboards, correlation and MITRE ATT&CK mapping.

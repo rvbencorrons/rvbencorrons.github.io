@@ -4,3 +4,4 @@ author: Ruben
 lang: en
 theme: minima
 github_username: rvbencorrons
+exclude: [README.md]

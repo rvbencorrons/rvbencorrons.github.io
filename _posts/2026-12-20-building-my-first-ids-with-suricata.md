@@ -4,6 +4,12 @@ title: "Building my first IDS with Suricata (and catching myself)"
 date: 2026-12-20
 ---
 
+---
+layout: post
+title: "Building my first IDS with Suricata (and catching myself)"
+date: 2026-12-20
+---
+
 So this weekend I finally sat down and built the lab I'd been thinking about for a while. The idea was simple: set up a tiny fake company network at home, put an IDS in the middle, attack it from Kali and see what actually gets caught. Spoiler: less than I expected at first.
 
 ## The setup
@@ -93,6 +99,10 @@ One alert, right source, right target. Honestly, that felt great.
 The logs tell you what's wrong almost every time, you just have to read them before touching stuff. Test configs before applying them. Timestamps are in UTC (Kali said 06:11, Suricata said 11:11, same moment), which already makes me understand why SOCs are strict about that. And having 54k rules doesn't mean you're covered: you only know what you detect when you actually test it.
 
 Next step is sending all of this to Wazuh, so I can stop staring at a terminal and start correlating things properly.
+
+
+Sending these alerts to **Wazuh SIEM** to get dashboards, correlation and MITRE ATT&CK mapping.
+roperly.
 
 
 Sending these alerts to **Wazuh SIEM** to get dashboards, correlation and MITRE ATT&CK mapping.

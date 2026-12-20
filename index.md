@@ -2,6 +2,7 @@
 layout: home
 title: Home
 ---
+> *"Data! Data! Data! I can't make bricks without clay."* (Sherlock Holmes)
 
 Hi, I'm **Ruben** 👋
 

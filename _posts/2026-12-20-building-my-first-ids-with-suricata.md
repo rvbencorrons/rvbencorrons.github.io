@@ -4,80 +4,95 @@ title: "Building my first IDS with Suricata (and catching myself)"
 date: 2026-12-20
 ---
 
-## The goal
+So this weekend I finally sat down and built the lab I'd been thinking about for a while. The idea was simple: set up a tiny fake company network at home, put an IDS in the middle, attack it from Kali and see what actually gets caught. Spoiler: less than I expected at first.
 
-Build a small, isolated "company network" at home, put an IDS on it, attack it from a Kali machine and see what gets detected... and what doesn't.
+## The setup
 
-## The lab
+Nothing fancy. My desktop, VMware Workstation and two VMs:
 
-| Machine | IP | Role |
-|---|---|---|
-| Windows host | 192.168.50.1 | Analyst workstation |
-| ids01 (Ubuntu Server 24.04) | 192.168.50.128 | Server + Suricata IDS |
-| Kali Linux | 192.168.50.129 | Attacker |
+- **ids01**: Ubuntu Server 24.04 running Suricata, IP 192.168.50.128
+- **Kali**: the bad guy, 192.168.50.129
+- My Windows host sits on the same lab network as 192.168.50.1
 
-Everything runs on VMware Workstation. The lab lives on its own host-only network (VMnet2), completely isolated from my home network, so no "attacks" ever leave the lab. The IDS has a second NIC (NAT) only to download updates and rules.
+I created a separate host-only network (VMnet2) just for the lab, so nothing I do in there touches my real home network. The Ubuntu box has a second NIC on NAT only so it can pull updates and rules.
 
-Small hardening details from day one: no sound card or unused hardware on the server, no extra packages, a non-generic admin username, and changing Kali's default password.
+First small "problem" of the day: VMware decided to show up in French. Turns out you can force English by renaming the `messages\fr` folder in the install directory. Not exactly security work, but it counts as troubleshooting, right?
 
-## What broke (and how I fixed it)
+While installing Ubuntu I also noticed the installer only gave half the disk to the root volume (about 11 GB out of 23). For a box whose whole job is writing logs, that would have filled up fast, so I extended it to the full size before continuing. I also removed the sound card from the VM, skipped all the optional packages and didn't use "admin" as username. Small things, but they add up.
 
-After installing **Suricata 8.0.9**, the service refused to start. Instead of guessing, I read the log:
+## Suricata didn't want to start
+
+Installed Suricata 8.0.9 from the OISF repo, checked the service... `failed`. Great start.
+
+Instead of googling random fixes I went to the log first:
 
 ```
 Error: af-packet: eth0: failed to find interface: No such device
 Warning: No rule files match the pattern /var/lib/suricata/rules/suricata.rules
 ```
 
-Two problems:
-1. The default config listens on `eth0`, but my interfaces are `ens33` and `ens34`. Fixed by setting `interface: ens34` (the lab NIC) and `HOME_NET: "[192.168.50.0/24]"`.
-2. Zero rules loaded. Fixed with `suricata-update`, which downloaded the **ET Open** ruleset: ~54,000 active signatures.
+So, two things. The default config listens on `eth0`, but my interfaces are called `ens33` and `ens34`. And on top of that it had zero rules loaded, so even if it started it would have been watching everything and detecting nothing.
 
-Lesson: **always read the logs first**, and validate config changes with `suricata -T` before restarting.
+Fix: backed up `suricata.yaml`, set `HOME_NET` to `192.168.50.0/24`, changed the interface to `ens34` (the lab one) and ran `suricata-update` to get the ET Open ruleset. About 54,000 rules active after that. Restarted, and this time it came up fine.
 
-## First alerts (before attacking anything)
+## It caught Kali before I even attacked
+
+I opened `fast.log` with `tail -f` and before running a single command from Kali, this showed up:
 
 ```
 ET INFO Possible Kali Linux hostname in DHCP Request Packet
 ```
 
-Every time Kali booted or renewed its IP, it announced its hostname "kali" over DHCP, and Suricata flagged it. The attacker gave itself away before doing anything.
+Every time Kali booted (and I rebooted it a few times, long story involving a password I forgot and a VM I had to rebuild) it asked for an IP and basically said "hi, my name is kali". Funny, but also a good reminder: in a real company, a box called "kali" showing up on the network is something you'd want to know about.
 
-## Attacking myself with Nmap
+## Scanning my own server
 
-I ran `nmap -sS -sV -O` from Kali against ids01:
-
-| Attacker action | Detected? |
-|---|---|
-| SYN port scan (`-sS`) | ❌ No |
-| Service detection (`-sV`) | ❌ No |
-| OS detection (`-O`) | ✅ Yes (ICMP code 9 + TCP wscale anomalies) |
-| Kali hostname via DHCP | ✅ Yes |
-
-No alert said "Nmap": I had to **correlate** low-priority anomalies coming from the same source in short bursts. And the port scan itself went completely unnoticed: a detection gap.
-
-## Closing the gap: my own rule
+From Kali I ran:
 
 ```
-alert tcp any any -> $HOME_NET any (msg:"LAB - Possible TCP SYN port scan"; flow:stateless; flags:S,12; threshold:type both, track by_src, count 20, seconds 5; classtype:attempted-recon; metadata:mitre_technique_id T1046; sid:1000001; rev:1;)
+sudo nmap -sS -sV -O 192.168.50.128
 ```
 
-In plain English: *alert once if the same IP sends 20+ SYN packets to my network in under 5 seconds.* The threshold avoids flooding the analyst with 1,000 identical alerts (alert fatigue).
+Nmap found what you'd expect: only SSH open, the exact OpenSSH version, Linux, and even that it was a VMware VM. All in 16 seconds.
 
-Result after re-running `nmap -sS`:
+On the Suricata side I got a bunch of these:
 
 ```
-[1:1000001:1] LAB - Posible escaneo de puertos TCP SYN ... 192.168.50.129 -> 192.168.50.128
+SURICATA ICMPv4 unknown code
+SURICATA TCP wscale over maximum
 ```
 
-Gap closed. ✅
+None of them says "Nmap" anywhere. They're low priority anomalies, but they all came from the same IP in short bursts, about five times in a row. That's Nmap's OS detection retrying with weird packets (ICMP with code 9, TCP options over the limit). You only see it if you look at the pattern and not at each alert alone.
 
-## Lessons learned
+What really surprised me was what *didn't* show up. The port scan itself, a thousand SYN packets, triggered nothing. ET Open doesn't alert on a plain SYN scan by default, probably because it would be way too noisy in a real network. So there was my first detection gap.
 
-- Read the logs before touching anything.
-- Back up config files and validate before applying changes.
-- Logs use UTC: Kali showed 06:11 -0500 and Suricata 11:11 UTC, the same moment.
-- A good rule is not just about detecting, but about not drowning the analyst in noise.
+## Writing my own rule
+
+I created a `local.rules` file (so `suricata-update` doesn't overwrite it) with this:
+
+```
+alert tcp any any -> $HOME_NET any (msg:"LAB - Posible escaneo de puertos TCP SYN"; flow:stateless; flags:S,12; threshold:type both, track by_src, count 20, seconds 5; classtype:attempted-recon; metadata:mitre_technique_id T1046; sid:1000001; rev:1;)
+```
+
+(Yes, the message is in Spanish. My lab, my rules.)
+
+Basically: if the same IP sends 20 or more SYN packets to my network in 5 seconds, alert once. The threshold part matters, otherwise one scan would give me hundreds of identical alerts, and that's exactly how analysts end up ignoring things.
+
+Adding it to the config wasn't smooth either. I managed to duplicate the `rule-files:` line in the YAML and messed up the indentation. Luckily I checked with `grep` and `suricata -T` before restarting, so the IDS never went down. After fixing it, the test showed 53,763 rules loaded. One more than before. Mine.
+
+Ran `nmap -sS` again and:
+
+```
+[1:1000001:1] LAB - Posible escaneo de puertos TCP SYN [**] [Classification: Attempted Information Leak] [Priority: 2] {TCP} 192.168.50.129:42430 -> 192.168.50.128:23
+```
+
+One alert, right source, right target. Honestly, that felt great.
+
+## What I'm taking from this
+
+The logs tell you what's wrong almost every time, you just have to read them before touching stuff. Test configs before applying them. Timestamps are in UTC (Kali said 06:11, Suricata said 11:11, same moment), which already makes me understand why SOCs are strict about that. And having 54k rules doesn't mean you're covered: you only know what you detect when you actually test it.
+
+Next step is sending all of this to Wazuh, so I can stop staring at a terminal and start correlating things properly.
 
 ## Next up
 
